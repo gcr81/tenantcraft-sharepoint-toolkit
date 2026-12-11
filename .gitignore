@@ -1,0 +1,11 @@
+# Never commit certificates, secrets or report output
+*.pfx
+*.p12
+*.cer
+*.key
+*.pem
+.env
+*.csv
+*.xlsx
+/ListCompare-*/
+/LibraryPermissions-*
