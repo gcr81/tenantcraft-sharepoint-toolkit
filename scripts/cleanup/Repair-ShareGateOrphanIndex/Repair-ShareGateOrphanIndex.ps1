@@ -56,7 +56,14 @@ param(
 )
 
 #Requires -Modules PnP.PowerShell
-$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Stop'   # stop on the first error instead of carrying on half-done
+
+# How this script is laid out
+#   Report    - item count and every indexed column (always runs)
+#   Validate  - checks each name in -RemoveIndexOn is really indexed
+#   Preview   - stops here unless -Execute is given
+#   Confirm   - stops unless you type APPLY (case-sensitive)
+#   Apply     - removes each index; a failure on one does not stop the others
 
 Write-Host "`nConnecting to $SiteUrl ..." -ForegroundColor Cyan
 Connect-PnPOnline -Url $SiteUrl -ClientId $ClientId -Interactive

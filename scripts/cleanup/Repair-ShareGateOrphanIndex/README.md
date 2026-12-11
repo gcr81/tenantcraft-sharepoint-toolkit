@@ -1,4 +1,6 @@
-# Repair-ShareGateOrphanIndex
+# Remove leftover ShareGate indexes from a large SharePoint list (PowerShell)
+
+Script: `Repair-ShareGateOrphanIndex.ps1`
 
 Lists the indexed columns on a SharePoint Online list or library and removes leftover indexes a migration tool could not drop.
 
@@ -23,7 +25,7 @@ By default it only reports. Nothing changes unless you name the columns, add `-E
 
 - PowerShell 7.2 or later
 - [PnP.PowerShell](https://pnp.github.io/powershell/) 2.x or later
-- Your own Entra ID app registration for PnP PowerShell (see the [main README](../../README.md#one-time-setup))
+- Your own Entra ID app registration for PnP PowerShell (see [one-time setup](../../../docs/setup.md))
 - Site Owner (Full Control) on the site
 
 ## Usage
@@ -57,7 +59,7 @@ Remove it:
 | `-RemoveIndexOn` | | Columns (internal name or title) whose index to remove |
 | `-Execute` | | Apply the change after you type `APPLY` |
 
-## Sample run (fictional data)
+## Sample run (made-up data)
 
 ```text
 Connecting to https://contoso.sharepoint.com/sites/Projects ...

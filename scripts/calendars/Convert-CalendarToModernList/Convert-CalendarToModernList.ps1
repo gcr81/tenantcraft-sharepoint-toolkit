@@ -85,17 +85,126 @@ param(
 
 #Requires -Modules PnP.PowerShell
 
-Connect-PnPOnline -Url $SiteUrl -ClientId $ClientId -Interactive
-$ctx = Get-PnPContext
+# How this script is laid out
+#   Settings  - which column types to skip
+#   Helpers   - three small functions used by the steps
+#   Step 1    - read the old calendar
+#   Step 2    - create the new list (or stop here under -WhatIf)
+#   Step 3    - columns
+#   Step 4    - views
+#   Step 5    - form layout
+#   Step 6    - items and attachments
+#   Summary   - anything you need to fix by hand
+#
+# Every write is wrapped in $PSCmdlet.ShouldProcess(...), which is what makes -WhatIf work.
 
+# =====================================================================================
+# Settings
+# =====================================================================================
+
+# Calendar-only or system column types. A custom list can't hold them, so they are skipped.
 $skipTypes = 'Recurrence','CrossProjectLink','Facilities','FreeBusy','Overbook','Computed','Guid',
              'TaxonomyFieldType','TaxonomyFieldTypeMulti','ContentTypeId','Attachments','File','ModStat','Counter','WorkflowStatus'
+
+# Columns every new list already has.
 $skipNames = 'Title','ContentType','Attachments'
+
+# Problems collected along the way and printed in the summary.
 $warnings  = [System.Collections.Generic.List[string]]::new()
 
-# -------------------------------------------------------------------------------------
+# =====================================================================================
+# Helpers
+# =====================================================================================
+
+# Takes a column from the old list and returns XML that can create the same column
+# on the new list. The old XML holds IDs and storage details that belong to the old
+# list; SharePoint rejects the copy if they stay, so they are removed.
+function Get-CleanFieldXml($f) {
+    # "All Day Event" is a calendar-only type. A Yes/No column holds the same value.
+    if ($f.TypeAsString -eq 'AllDayEvent') {
+        return "<Field Type='Boolean' Name='$($f.InternalName)' StaticName='$($f.InternalName)' DisplayName='$([System.Security.SecurityElement]::Escape($f.Title))'><Default>0</Default></Field>"
+    }
+    [xml]$x = $f.SchemaXml
+    $n = $x.DocumentElement
+    foreach ($a in 'ID','SourceID','ColName','ColName2','RowOrdinal','RowOrdinal2','Version','WebId',
+                   'Sealed','FromBaseType','Filterable','FilterableNoRecurrence') {
+        if ($n.HasAttribute($a)) { $n.RemoveAttribute($a) }
+    }
+    # Only calculated columns need their list of referenced columns.
+    if ($f.TypeAsString -ne 'Calculated') {
+        foreach ($c in @($n.SelectNodes('FieldRefs'))) { [void]$n.RemoveChild($c) }
+    }
+    $n.SetAttribute('StaticName', $f.InternalName)
+    return $n.OuterXml
+}
+
+# Classic calendar views filter with <DateRangesOverlap>, which only works on Events lists.
+# This removes that clause and keeps any other filter the view had (e.g. Category = Training).
+function Remove-DateRangesOverlap([string]$q) {
+    if (-not $q) { return '' }
+    try {
+        [xml]$x = "<r>$q</r>"
+        foreach ($d in @($x.SelectNodes('//DateRangesOverlap'))) {
+            $p = $d.ParentNode
+            if ($p.Name -in 'And', 'Or') {
+                # <And>DateRangesOverlap + other filter</And>  ->  other filter
+                $keep = @($p.ChildNodes | Where-Object { -not [object]::ReferenceEquals($_, $d) })[0]
+                [void]$p.ParentNode.ReplaceChild($keep, $p)
+            } else {
+                [void]$p.ParentNode.RemoveChild($p)
+            }
+        }
+        return $x.DocumentElement.InnerXml
+    } catch { return '' }
+}
+
+# Turns a value read from the old item into something CSOM can write to the new item.
+# People and lookups are copied by ID, which works because both lists are on the same site.
+function ConvertTo-WritableValue($val, [string]$type, [string]$name, [bool]$allDay, [TimeZoneInfo]$tz) {
+    switch ($type) {
+        'User' {
+            $u = New-Object Microsoft.SharePoint.Client.FieldUserValue; $u.LookupId = $val.LookupId
+            return $u
+        }
+        'UserMulti' {
+            return [Microsoft.SharePoint.Client.FieldUserValue[]]@($val | ForEach-Object {
+                $u = New-Object Microsoft.SharePoint.Client.FieldUserValue; $u.LookupId = $_.LookupId; $u })
+        }
+        'Lookup' {
+            $l = New-Object Microsoft.SharePoint.Client.FieldLookupValue; $l.LookupId = $val.LookupId
+            return $l
+        }
+        'LookupMulti' {
+            return [Microsoft.SharePoint.Client.FieldLookupValue[]]@($val | ForEach-Object {
+                $l = New-Object Microsoft.SharePoint.Client.FieldLookupValue; $l.LookupId = $_.LookupId; $l })
+        }
+        'URL' {
+            $l = New-Object Microsoft.SharePoint.Client.FieldUrlValue; $l.Url = $val.Url; $l.Description = $val.Description
+            return $l
+        }
+        'MultiChoice' { return [string[]]@($val) }
+        'DateTime' {
+            # Calendars store all-day events at midnight UTC. Written as-is into a normal
+            # date column, they would show on the previous day west of UTC. Shift them
+            # to midnight in the site's time zone instead.
+            if ($allDay -and $name -in 'EventDate', 'EndDate') {
+                return [TimeZoneInfo]::ConvertTimeToUtc([datetime]::SpecifyKind($val, [DateTimeKind]::Unspecified), $tz)
+            }
+            return $val
+        }
+        default { return $val }
+    }
+}
+
+# =====================================================================================
+# Connect
+# =====================================================================================
+Connect-PnPOnline -Url $SiteUrl -ClientId $ClientId -Interactive
+$ctx = Get-PnPContext   # needed for the CSOM calls in step 6
+
+# =====================================================================================
 Write-Host "`n=== 1. Source list ===" -ForegroundColor Cyan
-# -------------------------------------------------------------------------------------
+# =====================================================================================
 $src = Get-PnPList -Identity $SourceList -Includes EnableAttachments, Description, ContentTypes -ErrorAction SilentlyContinue
 if (-not $src) { Write-Host "Source list '$SourceList' not found." -ForegroundColor Red; Disconnect-PnPOnline; return }
 $srcFields = Get-PnPField -List $src
@@ -115,9 +224,9 @@ $toCreate = $srcFields | Where-Object {
 # calculated columns last (they reference the others)
 $toCreate = @($toCreate | Where-Object TypeAsString -ne 'Calculated') + @($toCreate | Where-Object TypeAsString -eq 'Calculated')
 
-# -------------------------------------------------------------------------------------
+# =====================================================================================
 Write-Host "`n=== 2. Create custom list ===" -ForegroundColor Cyan
-# -------------------------------------------------------------------------------------
+# =====================================================================================
 $new = Get-PnPList -Identity $NewListTitle -ErrorAction SilentlyContinue
 if ($new) {
     Write-Host "Exists : $NewListTitle (re-using)" -ForegroundColor Yellow
@@ -140,26 +249,10 @@ if ($PSCmdlet.ShouldProcess($NewListTitle, 'Match attachments setting and descri
     Set-PnPList -Identity $new -EnableAttachments $src.EnableAttachments -Description $src.Description | Out-Null
 }
 
-# -------------------------------------------------------------------------------------
+# =====================================================================================
 Write-Host "`n=== 3. Columns ===" -ForegroundColor Cyan
-# -------------------------------------------------------------------------------------
-function Get-CleanFieldXml($f) {
-    if ($f.TypeAsString -eq 'AllDayEvent') {
-        return "<Field Type='Boolean' Name='$($f.InternalName)' StaticName='$($f.InternalName)' DisplayName='$([System.Security.SecurityElement]::Escape($f.Title))'><Default>0</Default></Field>"
-    }
-    [xml]$x = $f.SchemaXml
-    $n = $x.DocumentElement
-    foreach ($a in 'ID','SourceID','ColName','ColName2','RowOrdinal','RowOrdinal2','Version','WebId',
-                   'Sealed','FromBaseType','Filterable','FilterableNoRecurrence') {
-        if ($n.HasAttribute($a)) { $n.RemoveAttribute($a) }
-    }
-    if ($f.TypeAsString -ne 'Calculated') {
-        foreach ($c in @($n.SelectNodes('FieldRefs'))) { [void]$n.RemoveChild($c) }
-    }
-    $n.SetAttribute('StaticName', $f.InternalName)
-    return $n.OuterXml
-}
-
+# =====================================================================================
+# Keep the same internal names as the old list, and add each column to the list's form.
 $addOpts = [Microsoft.SharePoint.Client.AddFieldOptions](
     [int][Microsoft.SharePoint.Client.AddFieldOptions]::AddFieldInternalNameHint -bor
     [int][Microsoft.SharePoint.Client.AddFieldOptions]::AddToDefaultContentType)
@@ -196,27 +289,10 @@ if ($existing -notcontains 'SourceItemID' -and $PSCmdlet.ShouldProcess('SourceIt
 $newFields     = Get-PnPField -List $new
 $newFieldNames = $newFields.InternalName
 
-# -------------------------------------------------------------------------------------
+# =====================================================================================
 Write-Host "`n=== 4. Views ===" -ForegroundColor Cyan
-# -------------------------------------------------------------------------------------
-function Remove-DateRangesOverlap([string]$q) {
-    # Strips the classic-calendar date clause and keeps any other filter (e.g. Category = Training)
-    if (-not $q) { return '' }
-    try {
-        [xml]$x = "<r>$q</r>"
-        foreach ($d in @($x.SelectNodes('//DateRangesOverlap'))) {
-            $p = $d.ParentNode
-            if ($p.Name -in 'And', 'Or') {
-                $keep = @($p.ChildNodes | Where-Object { -not [object]::ReferenceEquals($_, $d) })[0]
-                [void]$p.ParentNode.ReplaceChild($keep, $p)
-            } else {
-                [void]$p.ParentNode.RemoveChild($p)
-            }
-        }
-        return $x.DocumentElement.InnerXml
-    } catch { return '' }
-}
-
+# =====================================================================================
+# Read the views with REST: one call returns each view's type, filter and columns.
 $select   = "Title,ViewType,ViewQuery,ViewData,RowLimit,Paged,DefaultView,Hidden,PersonalView"
 $srcViews = (Invoke-PnPSPRestMethod -Url "/_api/web/lists(guid'$($src.Id)')/views?`$select=$select&`$expand=ViewFields").value
 $newViews = (Get-PnPView -List $new).Title
@@ -285,9 +361,9 @@ if ($defaultView -and $PSCmdlet.ShouldProcess($defaultView, 'Set as default view
     } catch { $warnings.Add("Could not set '$defaultView' as the default view.") }
 }
 
-# -------------------------------------------------------------------------------------
+# =====================================================================================
 Write-Host "`n=== 5. Form (column order, hidden fields, form JSON) ===" -ForegroundColor Cyan
-# -------------------------------------------------------------------------------------
+# =====================================================================================
 if ($PSCmdlet.ShouldProcess($NewListTitle, 'Copy form layout')) {
     try {
         $srcCt  = $src.ContentTypes | Where-Object { $_.StringId -notlike '0x0120*' } | Select-Object -First 1
@@ -326,9 +402,9 @@ if ($PSCmdlet.ShouldProcess($NewListTitle, 'Copy form layout')) {
     }
 }
 
-# -------------------------------------------------------------------------------------
+# =====================================================================================
 Write-Host "`n=== 6. Items  ($($FromDate.ToString('yyyy-MM-dd')) to $($ToDate.ToString('yyyy-MM-dd'))) ===" -ForegroundColor Cyan
-# -------------------------------------------------------------------------------------
+# =====================================================================================
 if (-not $SkipItems) {
     $tz      = [TimeZoneInfo]::FindSystemTimeZoneById($TimeZoneId)
     $fromUtc = $FromDate.ToUniversalTime()
@@ -368,37 +444,7 @@ if (-not $SkipItems) {
                 if ($null -eq $val) { continue }
                 if ($val -is [array] -and $val.Count -eq 0) { continue }
                 if ($val -is [string] -and $val -eq '') { continue }
-                switch ($m.Type) {
-                    'User' {
-                        $u = New-Object Microsoft.SharePoint.Client.FieldUserValue; $u.LookupId = $val.LookupId
-                        $vals[$m.Name] = $u
-                    }
-                    'UserMulti' {
-                        $vals[$m.Name] = [Microsoft.SharePoint.Client.FieldUserValue[]]@($val | ForEach-Object {
-                            $u = New-Object Microsoft.SharePoint.Client.FieldUserValue; $u.LookupId = $_.LookupId; $u })
-                    }
-                    'Lookup' {
-                        $l = New-Object Microsoft.SharePoint.Client.FieldLookupValue; $l.LookupId = $val.LookupId
-                        $vals[$m.Name] = $l
-                    }
-                    'LookupMulti' {
-                        $vals[$m.Name] = [Microsoft.SharePoint.Client.FieldLookupValue[]]@($val | ForEach-Object {
-                            $l = New-Object Microsoft.SharePoint.Client.FieldLookupValue; $l.LookupId = $_.LookupId; $l })
-                    }
-                    'URL' {
-                        $l = New-Object Microsoft.SharePoint.Client.FieldUrlValue; $l.Url = $val.Url; $l.Description = $val.Description
-                        $vals[$m.Name] = $l
-                    }
-                    'MultiChoice' { $vals[$m.Name] = [string[]]@($val) }
-                    'DateTime' {
-                        # All-day events are stored as midnight UTC: shift so they stay on the right day
-                        if ($allDay -and $m.Name -in 'EventDate', 'EndDate') {
-                            $val = [TimeZoneInfo]::ConvertTimeToUtc([datetime]::SpecifyKind($val, [DateTimeKind]::Unspecified), $tz)
-                        }
-                        $vals[$m.Name] = $val
-                    }
-                    default { $vals[$m.Name] = $val }
-                }
+                $vals[$m.Name] = ConvertTo-WritableValue $val $m.Type $m.Name $allDay $tz
             }
 
             # Attempt 1: everything in one request
@@ -467,9 +513,9 @@ if (-not $SkipItems) {
     Write-Host "Skipped (-SkipItems)" -ForegroundColor DarkGray
 }
 
-# -------------------------------------------------------------------------------------
+# =====================================================================================
 Write-Host "`n=== Summary ===" -ForegroundColor Cyan
-# -------------------------------------------------------------------------------------
+# =====================================================================================
 Write-Host "New list: $($SiteUrl.TrimEnd('/'))/$newUrl" -ForegroundColor Green
 if ($warnings.Count -gt 0) {
     Write-Host "Check these:" -ForegroundColor Yellow

@@ -1,4 +1,6 @@
-# Convert-CalendarToModernList
+# Convert a classic SharePoint calendar to a modern list (PowerShell)
+
+Script: `Convert-CalendarToModernList.ps1`
 
 Turns a classic SharePoint Online calendar (an Events list) into a modern custom list with modern calendar views.
 
@@ -16,16 +18,16 @@ The script only reads the old calendar. It never edits or deletes anything in it
 
 The script is safe to run again. It skips the list, columns, views and items it already created; a hidden `SourceItemID` column tracks copied items.
 
-## What it does not do
+## Limits
 
-- **Recurring series are listed, not copied.** Custom lists have no recurrence, so the script prints each series for you to re-create.
+- Recurring series are not copied. Custom lists have no recurrence, so the script prints each series for you to re-create by hand.
 - Managed metadata and a few calendar-only column types (Recurrence, Free/Busy, Facilities) are skipped and listed.
 
 ## Requirements
 
 - PowerShell 7.2 or later
 - [PnP.PowerShell](https://pnp.github.io/powershell/) 2.x or later: `Install-Module PnP.PowerShell -Scope CurrentUser`
-- Your own Entra ID app registration for PnP PowerShell (one-time setup, see the [main README](../../README.md#one-time-setup))
+- Your own Entra ID app registration for PnP PowerShell (see [one-time setup](../../../docs/setup.md))
 - Site Owner on the site. Keeping Created By and Modified By needs Site Collection Admin.
 
 ## Usage
@@ -56,7 +58,7 @@ Then run it:
 | `-TimeZoneId` | | this computer's | Site time zone, keeps all-day events on the right day |
 | `-WhatIf` | | off | Show what would happen, change nothing |
 
-## Sample run (fictional data)
+## Sample run (made-up data)
 
 ```text
 === 1. Source list ===

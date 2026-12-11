@@ -65,6 +65,24 @@ param(
 
 #Requires -Modules PnP.PowerShell
 
+# How this script is laid out
+#   Helpers  - Get-RoleRows reads who has access to one site, library, folder or item
+#   Step 1   - library settings
+#   Step 2   - who has access at site and library level
+#   Step 3   - members of the SharePoint groups found in step 2
+#   Step 4   - top-level folders with their own permissions
+#   Step 5   - optional: every item with its own permissions (-ScanItems)
+#   Step 6   - sharing links, counted by type
+#   Export   - CSV files
+#
+# Sharing links: each link SharePoint creates is stored as a hidden group named
+#   SharingLinks.<item id>.<link type>.<link id>
+# e.g. SharingLinks.1a2b...OrganizationView.9f8e...  The third part is the link type:
+#   AnonymousView / AnonymousEdit       anyone with the link, no sign-in
+#   OrganizationView / OrganizationEdit anyone in your organization
+#   Flexible                            specific people
+# The script counts these groups instead of listing them as normal permissions.
+
 $Stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 New-Item -ItemType Directory -Path $OutputFolder -Force | Out-Null
 
@@ -106,9 +124,9 @@ function Get-RoleRows {
     return $rows
 }
 
-# -------------------------------------------------------------------------------------
+# =====================================================================================
 Write-Host "`n=== 1. LIBRARY SETTINGS ===" -ForegroundColor Cyan
-# -------------------------------------------------------------------------------------
+# =====================================================================================
 $list = Get-PnPList -Identity $Library -Includes HasUniqueRoleAssignments, ItemCount, RootFolder -ErrorAction SilentlyContinue
 if (-not $list) { Write-Host "Library '$Library' not found." -ForegroundColor Red; Disconnect-PnPOnline; return }
 $ListId = $list.Id
@@ -119,9 +137,9 @@ $ListId = $list.Id
     RootFolderUrl        = $list.RootFolder.ServerRelativeUrl
 } | Format-List
 
-# -------------------------------------------------------------------------------------
+# =====================================================================================
 Write-Host "=== 2. ROLE ASSIGNMENTS ===" -ForegroundColor Cyan
-# -------------------------------------------------------------------------------------
+# =====================================================================================
 $allRoleRows = @()
 $allRoleRows += Get-RoleRows -RestBase "/_api/web" -Scope "Site"
 $allRoleRows += Get-RoleRows -RestBase "/_api/web/lists(guid'$ListId')" -Scope "Library"
@@ -136,9 +154,9 @@ if ($list.HasUniqueRoleAssignments) {
 }
 $allRoleRows | Where-Object Scope -eq "Library" | Format-Table Principal, PrincipalType, Roles -AutoSize
 
-# -------------------------------------------------------------------------------------
+# =====================================================================================
 Write-Host "=== 3. SHAREPOINT GROUP MEMBERS ===" -ForegroundColor Cyan
-# -------------------------------------------------------------------------------------
+# =====================================================================================
 $memberRows = @()
 $spGroups = $allRoleRows |
     Where-Object { $_.PrincipalType -eq "SharePointGroup" -and $_.Roles -ne "(Limited Access only)" } |
@@ -158,9 +176,9 @@ foreach ($g in $spGroups) {
 $memberRows | Format-Table Group, Member, Type -AutoSize
 Write-Host "NOTE: Entra ID security groups (Type = SecurityGroup) are not expanded here. Check their members in Entra." -ForegroundColor Yellow
 
-# -------------------------------------------------------------------------------------
+# =====================================================================================
 Write-Host "`n=== 4. TOP-LEVEL FOLDERS ===" -ForegroundColor Cyan
-# -------------------------------------------------------------------------------------
+# =====================================================================================
 $folderRows = @()
 $web = Get-PnPWeb
 $rootRel = $list.RootFolder.ServerRelativeUrl
@@ -180,7 +198,7 @@ foreach ($f in $topFolders) {
     }
 }
 
-# -------------------------------------------------------------------------------------
+# =====================================================================================
 $uniqueItemRows = @()
 if ($ScanItems) {
     Write-Host "`n=== 5. ITEM SCAN ===" -ForegroundColor Cyan
@@ -203,9 +221,9 @@ if ($ScanItems) {
     Write-Host "  $($uniqueItemRows.Count) of $counter items have unique permissions." -ForegroundColor Yellow
 }
 
-# -------------------------------------------------------------------------------------
+# =====================================================================================
 Write-Host "`n=== 6. SHARING LINKS ===" -ForegroundColor Cyan
-# -------------------------------------------------------------------------------------
+# =====================================================================================
 if ($linkRows.Count -eq 0) {
     Write-Host "  None found$(if (-not $ScanItems) { ' at site, library or top-folder level (add -ScanItems to check every file)' })." -ForegroundColor Green
 } else {
@@ -229,9 +247,9 @@ if ($ExpandSharingLinks) {
     $linkMemberRows | Format-Table Scope, Member, LinkType -AutoSize
 }
 
-# -------------------------------------------------------------------------------------
+# =====================================================================================
 # Export
-# -------------------------------------------------------------------------------------
+# =====================================================================================
 $prefix = Join-Path $OutputFolder ("LibraryPermissions-" + ($list.Title -replace '[\\/:*?"<>| ]', '_') + "-$Stamp")
 $allRoleRows | Export-Csv "$prefix-RoleAssignments.csv" -NoTypeInformation -Encoding UTF8
 $memberRows  | Export-Csv "$prefix-GroupMembers.csv"    -NoTypeInformation -Encoding UTF8

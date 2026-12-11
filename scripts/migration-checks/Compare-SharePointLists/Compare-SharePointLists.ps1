@@ -70,6 +70,22 @@ param(
 #Requires -Version 7.2
 #Requires -Modules PnP.PowerShell
 
+# How this script is laid out
+#   Settings      - columns and list types that are never compared
+#   Credentials   - signs in to the old site once and tests it
+#   Helpers       - read the old site (SOAP), build match keys, normalise values
+#   Main loop     - for each list: columns, items, values, then write the report
+#   Overview      - one line per list at the end of Summary.txt
+#
+# Why two ways of reading: the old site is read through Lists.asmx (SOAP), which every
+# on-premises version since 2010 has, so nothing needs installing there. The new site
+# is read with PnP PowerShell. The helpers turn both into the same plain text so a
+# value on the old site and the same value on the new site compare as equal.
+#
+# How items are matched (there are no shared IDs after a migration):
+#   lists     -> Created date, to the second, plus Title
+#   libraries -> folder path plus file name
+
 $SourceWebUrl = $SourceWebUrl.TrimEnd('/')
 $isHttp = $SourceWebUrl -like 'http://*'
 if ($isHttp -and -not $AllowHttp) {
@@ -90,9 +106,9 @@ $CompareTypes = "Text","Note","Number","Currency","Integer","Choice","MultiChoic
 # Galleries and system libraries
 $SkipTemplates = 109,110,111,112,113,114,116,117,119,121,122,123,124,130,140,175,544,550,3100
 
-# -------------------------------------------------------------------------------------
+# =====================================================================================
 # Old-site credentials (tested straight away)
-# -------------------------------------------------------------------------------------
+# =====================================================================================
 if (-not $SourceCredential) {
     $SourceCredential = Get-Credential -Message "Account that can read $SourceWebUrl (DOMAIN\user)"
 }
@@ -104,9 +120,9 @@ try {
 }
 catch { Write-Host "Old-site login FAILED: $($_.Exception.Message)" -ForegroundColor Red; return }
 
-# -------------------------------------------------------------------------------------
+# =====================================================================================
 # Helpers
-# -------------------------------------------------------------------------------------
+# =====================================================================================
 function Out-Both($text, $colour = "Gray") { Write-Host $text -ForegroundColor $colour; $text | Add-Content $OutFile }
 
 function Invoke-OldSoap($web, $action, $inner) {
@@ -179,9 +195,9 @@ function ConvertFrom-NewValue($v, $type) {
 }
 function Get-SafeName($s) { ($s -replace '[\\/:*?"<>|]', '_') }
 
-# -------------------------------------------------------------------------------------
+# =====================================================================================
 # Main
-# -------------------------------------------------------------------------------------
+# =====================================================================================
 "Every list and library, old vs new - $(Get-Date)" | Set-Content $OutFile
 Out-Both "OLD: $SourceWebUrl"
 Out-Both "NEW: $TargetSiteUrl"

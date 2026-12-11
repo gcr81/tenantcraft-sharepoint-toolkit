@@ -1,4 +1,6 @@
-# Get-LibraryPermissionReport
+# SharePoint library permissions and sharing links report (PowerShell)
+
+Script: `Get-LibraryPermissionReport.ps1`
 
 Shows who can actually open a SharePoint Online document library: at site, library and folder level, through which groups, and through how many sharing links. Read-only.
 
@@ -6,12 +8,12 @@ Microsoft 365 Copilot shows people anything they already have access to. Run thi
 
 ## What it reports
 
-1. **Library settings**: item count, and whether the library has its own permissions or inherits from the site.
-2. **Role assignments** at site and library level: who, what type (user, SharePoint group, security group), and which permission level.
-3. **SharePoint group members** for every group that grants access.
-4. **Top-level folders**: which ones break inheritance, and who has access to each.
-5. **Sharing links**, counted by type. *Anonymous* (anyone with the link) links are flagged in red.
-6. **Optional, `-ScanItems`**: every file and folder with unique permissions.
+1. The library's item count, and whether the library has its own permissions or inherits from the site.
+2. Who has access at site and library level, what kind of account each is (user, SharePoint group, security group), and their permission level.
+3. The members of every SharePoint group that grants access.
+4. Which top-level folders have their own permissions, and who has access to each.
+5. How many sharing links exist, by type. Anonymous links (anyone with the link, no sign-in) are shown in red.
+6. With `-ScanItems`, every file and folder that has its own permissions.
 
 It uses one REST call per securable, so it stays fast on large sites.
 
@@ -32,7 +34,7 @@ CSV files in the output folder, named `LibraryPermissions-<library>-<timestamp>-
 
 - PowerShell 7.2 or later
 - [PnP.PowerShell](https://pnp.github.io/powershell/) 2.x or later
-- Your own Entra ID app registration for PnP PowerShell (see the [main README](../../README.md#one-time-setup))
+- Your own Entra ID app registration for PnP PowerShell (see [one-time setup](../../../docs/setup.md))
 - Site Owner (Full Control) on the site
 
 ## Usage
@@ -58,7 +60,7 @@ Full scan, every file plus who each sharing link went to:
 | `-ExpandSharingLinks` | | List who each specific-people link was given to |
 | `-OutputFolder` | | Where the CSVs go. Default: current folder |
 
-## Sample run (fictional data)
+## Sample run (made-up data)
 
 ```text
 Connected to https://contoso.sharepoint.com/sites/Finance

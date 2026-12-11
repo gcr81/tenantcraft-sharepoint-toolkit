@@ -1,4 +1,6 @@
-# Compare-SharePointLists
+# Compare SharePoint lists after a migration, on-premises vs SharePoint Online (PowerShell)
+
+Script: `Compare-SharePointLists.ps1`
 
 Proves a migration lost nothing. Compares every list and library on an on-premises SharePoint site with its SharePoint Online copy, down to the item and column. Read-only on both sites.
 
@@ -31,7 +33,7 @@ A folder (default `.\ListCompare-<date>-<time>`) holding:
 
 - PowerShell 7.2 or later
 - [PnP.PowerShell](https://pnp.github.io/powershell/) 2.x or later
-- Your own Entra ID app registration for PnP PowerShell (see the [main README](../../README.md#one-time-setup))
+- Your own Entra ID app registration for PnP PowerShell (see [one-time setup](../../../docs/setup.md))
 - Read access on both sites. The old site uses your Windows account; you are prompted for it.
 
 ## Usage
@@ -73,7 +75,7 @@ foreach ($p in $pairs) {
 | `-OutputFolder` | | Report folder |
 | `-AllowHttp` | | Allow an `http://` old site. Off by default because your password would cross the network unencrypted |
 
-## Sample run (fictional data)
+## Sample run (made-up data)
 
 ```text
 Old-site login OK

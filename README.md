@@ -1,47 +1,56 @@
-# TenantCraft SharePoint Toolkit
+# SharePoint migration and clean-up scripts (PowerShell)
 
-PowerShell scripts for SharePoint migrations and clean-up. I wrote the originals while moving a public-sector organization from on-premises SharePoint to SharePoint Online, then rewrote them so anyone can run them.
+Free PowerShell scripts for SharePoint Online and SharePoint migrations. I wrote the originals while moving a public-sector organization from on-premises SharePoint to SharePoint Online, then rewrote them so anyone can run them.
 
-Every script uses your own sign-in (delegated, interactive). No secrets, certificates or tenant details live in the code.
+Every script signs in as you (delegated, interactive sign-in with PnP PowerShell). No passwords, certificates or tenant details are stored in the code.
 
-## Scripts
+## Scripts by task
 
-| Script | What it does | Changes anything? |
+### Calendars
+
+| Script | What it does | Changes your site? |
 |---|---|---|
-| [Convert-CalendarToModernList](scripts/Convert-CalendarToModernList/) | Turns a classic calendar into a modern list with modern calendar views, keeping items, attachments and authors | Creates a new list. Old calendar untouched. Supports `-WhatIf` |
-| [Compare-SharePointLists](scripts/Compare-SharePointLists/) | Compares every list and library on an on-premises site with its SharePoint Online copy: missing items, missing columns, changed values | No, read-only |
-| [Get-LibraryPermissionReport](scripts/Get-LibraryPermissionReport/) | Shows who can open a library, through which groups and sharing links. Flags anyone links | No, read-only |
-| [Repair-ShareGateOrphanIndex](scripts/Repair-ShareGateOrphanIndex/) | Lists indexed columns and removes leftover migration indexes | Only with `-Execute` and typed confirmation |
+| [Convert-CalendarToModernList](scripts/calendars/Convert-CalendarToModernList/) | Converts a classic SharePoint calendar (Events list) to a modern list with modern calendar views. Keeps items, attachments and the original authors | Creates a new list. The old calendar is only read. `-WhatIf` previews |
 
-## One-time setup
+### Migration checks
 
-1. Install PowerShell 7.2 or later.
-2. Install PnP PowerShell:
+| Script | What it does | Changes your site? |
+|---|---|---|
+| [Compare-SharePointLists](scripts/migration-checks/Compare-SharePointLists/) | Compares every list and library on an on-premises SharePoint site with its SharePoint Online copy: missing items, missing columns, changed values, file sizes | No |
 
-   ```powershell
-   Install-Module PnP.PowerShell -Scope CurrentUser
-   ```
+### Permissions
 
-3. Register an Entra ID app for interactive sign-in (needs a Global Administrator or Application Administrator once). Since September 2024, PnP PowerShell needs your own app registration:
+| Script | What it does | Changes your site? |
+|---|---|---|
+| [Get-LibraryPermissionReport](scripts/permissions/Get-LibraryPermissionReport/) | Lists who can open a document library, through which groups and sharing links. Flags "anyone with the link" links. Useful before a Microsoft 365 Copilot rollout | No |
 
-   ```powershell
-   Register-PnPEntraIDAppForInteractiveLogin -ApplicationName "PnP PowerShell" -Tenant contoso.onmicrosoft.com -Interactive
-   ```
+### Clean-up
 
-4. Copy the **Client ID** it prints. Pass it to every script as `-ClientId`.
+| Script | What it does | Changes your site? |
+|---|---|---|
+| [Repair-ShareGateOrphanIndex](scripts/cleanup/Repair-ShareGateOrphanIndex/) | Lists indexed columns and removes leftover indexes a migration tool could not drop on a list over 5,000 items | Only with `-Execute` and a typed confirmation |
 
-Each script signs in as you, so it can only see and change what your account can.
+More scripts are added over time. See the [changelog](CHANGELOG.md).
 
-## Safety
+## Before you run anything
 
-- Test on a non-production site first.
-- Read-only scripts say so in their header. Scripts that change things support a preview (`-WhatIf`, or report-only by default).
-- Reports can contain names and permissions from your tenant. `.gitignore` keeps CSV output out of the repo; keep it out of email and tickets too.
+1. Do the [one-time setup](docs/setup.md): install PnP PowerShell and register your own sign-in app (about 10 minutes).
+2. Read the script's README. Each one has a sample run on made-up data.
+3. Try it on a test site first.
 
-## Hiring help
+## How the scripts are written
 
-I use these scripts in [TenantCraft](https://tenantcraft.ca) migration checks, permission reviews and calendar conversions. If you'd rather have it done for you, with a written report, that's the paid version.
+- One folder per script, grouped by task. Each folder holds the script and a README.
+- Every script starts with a help block, so `Get-Help .\<script>.ps1 -Full` works.
+- The code is split into numbered steps that match the README, with comments that explain the reasoning behind each step.
+- Scripts that change things preview first, with `-WhatIf` or report-only by default.
+
+Want to add one? Start from the [script template](templates/New-Script/).
+
+## Paid help
+
+I use these scripts in [TenantCraft](https://tenantcraft.ca) migration checks, permission reviews and calendar conversions. If you'd rather have someone do it for you, with a written report, that's the paid version.
 
 ## License
 
-[MIT](LICENSE). Provided as-is, without warranty.
+[MIT](LICENSE). Provided as is, without warranty.
