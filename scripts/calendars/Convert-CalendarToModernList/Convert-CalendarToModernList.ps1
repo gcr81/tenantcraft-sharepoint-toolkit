@@ -51,8 +51,15 @@
     Copy items but not their attachments.
 
 .PARAMETER TimeZoneId
-    Windows time zone ID of the site, used to keep all-day events on the right day.
-    Default: the time zone of the computer running the script.
+    Only needed to override the site's time zone, which keeps all-day events on the right
+    day. Default: the site's own regional setting, read from SharePoint. Example value:
+    "Pacific Standard Time".
+
+.PARAMETER DeviceLogin
+    Sign in with a device code instead of a browser pop-up. Use it on a server or over a
+    remote session: the script prints a code, you enter it at https://login.microsoft.com/device
+    on any signed-in browser. If you are already connected to -SiteUrl with Connect-PnPOnline,
+    the script reuses that connection and asks for nothing.
 
 .EXAMPLE
     .\Convert-CalendarToModernList.ps1 -SiteUrl https://contoso.sharepoint.com/sites/Operations `
@@ -80,7 +87,8 @@ param(
     [datetime]$ToDate   = (Get-Date).Date.AddDays(1),
     [switch]$SkipItems,
     [switch]$SkipAttachments,
-    [string]$TimeZoneId = [TimeZoneInfo]::Local.Id
+    [string]$TimeZoneId,
+    [switch]$DeviceLogin
 )
 
 #Requires -Modules PnP.PowerShell
@@ -158,8 +166,26 @@ function Remove-DateRangesOverlap([string]$q) {
     } catch { return '' }
 }
 
+# Midnight of a given day in the SITE's time zone, as UTC. Asks SharePoint itself
+# (RegionalSettings/TimeZone/utcToLocalTime), so it is right even when the computer running
+# the script is in another time zone. Results are cached per day.
+$script:siteMidnight = @{}
+function Get-SiteMidnightUtc([datetime]$day) {
+    $key = $day.ToString('yyyy-MM-dd')
+    if (-not $script:siteMidnight.ContainsKey($key)) {
+        $noonUtc = [datetime]::SpecifyKind($day.Date.AddHours(12), [DateTimeKind]::Utc)
+        $iso = $noonUtc.ToString('yyyy-MM-ddTHH:mm:ssZ')
+        $r = Invoke-PnPSPRestMethod -Url "/_api/web/RegionalSettings/TimeZone/utcToLocalTime(@d)?@d='$iso'"
+        $local = [datetime]::Parse($r.value, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None)
+        $offset = [datetime]::SpecifyKind($local, [DateTimeKind]::Unspecified) - [datetime]::SpecifyKind($noonUtc, [DateTimeKind]::Unspecified)
+        $script:siteMidnight[$key] = [datetime]::SpecifyKind($day.Date, [DateTimeKind]::Utc) - $offset
+    }
+    return $script:siteMidnight[$key]
+}
+
 # Turns a value read from the old item into something CSOM can write to the new item.
 # People and lookups are copied by ID, which works because both lists are on the same site.
+# $tz is $null unless -TimeZoneId was given; then the site's own time zone is used.
 function ConvertTo-WritableValue($val, [string]$type, [string]$name, [bool]$allDay, [TimeZoneInfo]$tz) {
     switch ($type) {
         'User' {
@@ -188,7 +214,8 @@ function ConvertTo-WritableValue($val, [string]$type, [string]$name, [bool]$allD
             # date column, they would show on the previous day west of UTC. Shift them
             # to midnight in the site's time zone instead.
             if ($allDay -and $name -in 'EventDate', 'EndDate') {
-                return [TimeZoneInfo]::ConvertTimeToUtc([datetime]::SpecifyKind($val, [DateTimeKind]::Unspecified), $tz)
+                if ($tz) { return [TimeZoneInfo]::ConvertTimeToUtc([datetime]::SpecifyKind($val, [DateTimeKind]::Unspecified), $tz) }
+                return Get-SiteMidnightUtc $val
             }
             return $val
         }
@@ -199,14 +226,24 @@ function ConvertTo-WritableValue($val, [string]$type, [string]$name, [bool]$allD
 # =====================================================================================
 # Connect
 # =====================================================================================
-Connect-PnPOnline -Url $SiteUrl -ClientId $ClientId -Interactive
+# Reuse a connection to the same site if there is one, so you are not asked to sign in twice.
+$current = try { Get-PnPConnection -ErrorAction Stop } catch { $null }
+$ownConnection = $true
+if ($current -and $current.Url.TrimEnd('/') -eq $SiteUrl.TrimEnd('/')) {
+    Write-Host "Using the existing PnP connection to $SiteUrl" -ForegroundColor DarkGray
+    $ownConnection = $false   # leave it open for whoever opened it
+} elseif ($DeviceLogin) {
+    Connect-PnPOnline -Url $SiteUrl -ClientId $ClientId -DeviceLogin
+} else {
+    Connect-PnPOnline -Url $SiteUrl -ClientId $ClientId -Interactive
+}
 $ctx = Get-PnPContext   # needed for the CSOM calls in step 6
 
 # =====================================================================================
 Write-Host "`n=== 1. Source list ===" -ForegroundColor Cyan
 # =====================================================================================
 $src = Get-PnPList -Identity $SourceList -Includes EnableAttachments, Description, ContentTypes -ErrorAction SilentlyContinue
-if (-not $src) { Write-Host "Source list '$SourceList' not found." -ForegroundColor Red; Disconnect-PnPOnline; return }
+if (-not $src) { Write-Host "Source list '$SourceList' not found." -ForegroundColor Red; if ($ownConnection) { Disconnect-PnPOnline }; return }
 $srcFields = Get-PnPField -List $src
 Write-Host "Source : $($src.Title)  (template $($src.BaseTemplate), $($src.ItemCount) items)" -ForegroundColor Green
 if ($src.BaseTemplate -ne 106) {
@@ -242,7 +279,7 @@ if ($new) {
     $views = Get-PnPView -List $src | Where-Object { -not $_.Hidden -and -not $_.PersonalView }
     Write-Host "Would create these views:" -ForegroundColor Cyan
     $views | ForEach-Object { Write-Host ("  {0} [{1}]" -f $_.Title, $_.ViewType) }
-    Disconnect-PnPOnline
+    if ($ownConnection) { Disconnect-PnPOnline }
     return
 }
 if ($PSCmdlet.ShouldProcess($NewListTitle, 'Match attachments setting and description')) {
@@ -406,7 +443,8 @@ if ($PSCmdlet.ShouldProcess($NewListTitle, 'Copy form layout')) {
 Write-Host "`n=== 6. Items  ($($FromDate.ToString('yyyy-MM-dd')) to $($ToDate.ToString('yyyy-MM-dd'))) ===" -ForegroundColor Cyan
 # =====================================================================================
 if (-not $SkipItems) {
-    $tz      = [TimeZoneInfo]::FindSystemTimeZoneById($TimeZoneId)
+    $tz      = if ($TimeZoneId) { [TimeZoneInfo]::FindSystemTimeZoneById($TimeZoneId) } else { $null }
+    Write-Host ("All-day events use: {0}" -f $(if ($tz) { "$TimeZoneId (from -TimeZoneId)" } else { "the site's time zone" })) -ForegroundColor DarkGray
     $fromUtc = $FromDate.ToUniversalTime()
     $toUtc   = $ToDate.ToUniversalTime()
 
@@ -524,4 +562,4 @@ if ($warnings.Count -gt 0) {
     Write-Host "No warnings." -ForegroundColor Green
 }
 
-Disconnect-PnPOnline
+if ($ownConnection) { Disconnect-PnPOnline }

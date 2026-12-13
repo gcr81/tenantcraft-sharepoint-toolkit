@@ -26,7 +26,7 @@ The script is safe to run again. It skips the list, columns, views and items it 
 ## Requirements
 
 - PowerShell 7.2 or later
-- [PnP.PowerShell](https://pnp.github.io/powershell/) 2.x or later: `Install-Module PnP.PowerShell -Scope CurrentUser`
+- [PnP.PowerShell](https://pnp.github.io/powershell/) 2.x or later (tested on 3.4.1): `Install-Module PnP.PowerShell -Scope CurrentUser`
 - Your own Entra ID app registration for PnP PowerShell (see [one-time setup](../../../docs/setup.md))
 - Site Owner on the site. Keeping Created By and Modified By needs Site Collection Admin.
 
@@ -55,7 +55,8 @@ Then run it:
 | `-FromDate` / `-ToDate` | | last 12 months | Date window of events to copy |
 | `-SkipItems` | | off | Build list, views and form only |
 | `-SkipAttachments` | | off | Copy items without attachments |
-| `-TimeZoneId` | | this computer's | Site time zone, keeps all-day events on the right day |
+| `-TimeZoneId` | | the site's own | Override the time zone used to keep all-day events on the right day |
+| `-DeviceLogin` | | off | Sign in with a code at login.microsoft.com/device, for remote machines |
 | `-WhatIf` | | off | Show what would happen, change nothing |
 
 ## Sample run (made-up data)

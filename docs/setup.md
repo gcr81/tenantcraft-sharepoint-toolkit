@@ -17,7 +17,7 @@ Install-Module PnP.PowerShell -Scope CurrentUser
 Since September 2024, PnP PowerShell no longer ships a shared sign-in app. Each tenant registers its own. A Global Administrator or Application Administrator runs this once:
 
 ```powershell
-Register-PnPEntraIDAppForInteractiveLogin -ApplicationName "PnP PowerShell" -Tenant contoso.onmicrosoft.com -Interactive
+Register-PnPEntraIDAppForInteractiveLogin -ApplicationName "PnP PowerShell" -Tenant contoso.onmicrosoft.com
 ```
 
 Replace `contoso` with your tenant name. The command prints a Client ID. Save it.
