@@ -1,8 +1,8 @@
-# Compare SharePoint lists after a migration, on-premises vs SharePoint Online (PowerShell)
+# Compare SharePoint lists after a migration (PowerShell)
 
 Script: `Compare-SharePointLists.ps1`
 
-Proves a migration lost nothing. Compares every list and library on an on-premises SharePoint site with its SharePoint Online copy, down to the item and column. Read-only on both sites.
+Proves a migration lost nothing. Compares every list and library on the old site with its SharePoint Online copy, down to the item and column. The old site can be on-premises (2010 to Subscription Edition) or another SharePoint Online site. Read-only on both sites.
 
 ShareGate and SPMT tell you what they copied. This script reads both sites afterwards and lists what's on the old site but missing from the new one, and what changed in between.
 
@@ -16,7 +16,9 @@ ShareGate and SPMT tell you what they copied. This script reads both sites after
 4. Matched items whose values differ, column by column: text, multi-line text, number, choice, yes/no, date, lookup, person and link columns.
 5. Library files whose size differs.
 
-The old site is read through the classic `Lists.asmx` web service, so nothing needs to be installed on the old farm. Works with SharePoint 2010, 2013, 2016, 2019 and Subscription Edition.
+An on-premises old site is read through the classic `Lists.asmx` web service, so nothing needs to be installed on the old farm. Works with SharePoint 2010, 2013, 2016, 2019 and Subscription Edition.
+
+With `-SourceOnline`, the old site is a SharePoint Online site, read with PnP PowerShell: use it after a tenant-to-tenant move or a site move. If lists were renamed on the way, pair them with `-ListMap`.
 
 ## Output
 
@@ -34,7 +36,7 @@ A folder (default `.\ListCompare-<date>-<time>`) holding:
 - PowerShell 7.2 or later
 - [PnP.PowerShell](https://pnp.github.io/powershell/) 2.x or later
 - Your own Entra ID app registration for PnP PowerShell (see [one-time setup](../../../docs/setup.md))
-- Read access on both sites. The old site uses your Windows account; you are prompted for it.
+- Read access on both sites. An on-premises old site uses your Windows account; you are prompted for it.
 
 ## Usage
 
@@ -50,6 +52,16 @@ Only some lists:
     -TargetSiteUrl https://contoso.sharepoint.com/sites/Projects -ClientId <your-app-client-id> `
     -ListTitle "Project Tracker","Documents"
 ```
+
+Old site on SharePoint Online, with a list that was renamed in the move:
+
+```powershell
+.\Compare-SharePointLists.ps1 -SourceOnline -SourceWebUrl https://contoso.sharepoint.com/sites/OldProjects `
+    -TargetSiteUrl https://contoso.sharepoint.com/sites/Projects -ClientId <your-app-client-id> `
+    -ListMap @{ 'Project Tracker' = 'Projects' }
+```
+
+On a server or over a remote session, add `-DeviceLogin` to sign in with a code instead of a browser pop-up. If you are already connected to a site with `Connect-PnPOnline`, the script reuses that connection and does not close it.
 
 Several sites, one report each:
 
@@ -67,13 +79,16 @@ foreach ($p in $pairs) {
 
 | Parameter | Required | What it does |
 |---|---|---|
-| `-SourceWebUrl` | Yes | Old on-premises site |
+| `-SourceWebUrl` | Yes | Old site (on-premises, or SharePoint Online with `-SourceOnline`) |
 | `-TargetSiteUrl` | Yes | New SharePoint Online site |
 | `-ClientId` | Yes | Your PnP app registration's client ID |
-| `-SourceCredential` | | Account for the old site; prompted if left out |
-| `-ListTitle` | | Only compare these lists |
+| `-SourceCredential` | | On-premises: account for the old site; prompted if left out |
+| `-AllowHttp` | | On-premises: allow an `http://` old site. Off by default because your password would cross the network unencrypted |
+| `-SourceOnline` | | The old site is on SharePoint Online too |
+| `-ListTitle` | | Only compare these lists (titles on the old site) |
+| `-ListMap` | | Renamed lists, as `@{ 'old title' = 'new title' }` |
 | `-OutputFolder` | | Report folder |
-| `-AllowHttp` | | Allow an `http://` old site. Off by default because your password would cross the network unencrypted |
+| `-DeviceLogin` | | Sign in to SharePoint Online with a device code |
 
 ## Sample run (made-up data)
 
@@ -114,6 +129,11 @@ Done. Report: C:\Work\ListCompare-20261211-0930
 - Items moved between folders in a library show as one missing and one extra.
 - If two list items share the same Created time and Title, the summary counts them as duplicates; they may show as missing or extra.
 - Lookups that are blank on the old site but filled on the new one are counted, not flagged. This happens when the linked item was deleted on the old site.
+- Managed metadata, calculated and other read-only columns are not compared.
+
+## Tested
+
+SharePoint Online, PnP.PowerShell 3.4.1, PowerShell 7.7.1, with `-SourceOnline` and `-ListMap` on a test site. Two lists and two libraries were seeded with known differences, and the report caught each one and nothing else: a missing column, a missing item, an item only on the new list, one changed number, and one file with a different size. Each list compared with itself gives MATCH. The `-DeviceLogin` sign-in gave the same report. The on-premises (`Lists.asmx`) reading was not re-tested in this round, because no on-premises farm was available.
 
 For a signed-off migration report covering a whole farm, see [TenantCraft](https://tenantcraft.ca).
 

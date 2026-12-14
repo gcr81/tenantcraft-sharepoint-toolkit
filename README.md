@@ -16,7 +16,7 @@ Every script signs in as you (delegated, interactive sign-in with PnP PowerShell
 
 | Script | What it does | Changes your site? |
 |---|---|---|
-| [Compare-SharePointLists](scripts/migration-checks/Compare-SharePointLists/) | Compares every list and library on an on-premises SharePoint site with its SharePoint Online copy: missing items, missing columns, changed values, file sizes | No |
+| [Compare-SharePointLists](scripts/migration-checks/Compare-SharePointLists/) | Compares every list and library on the old site (on-premises or SharePoint Online) with its SharePoint Online copy: missing items, missing columns, changed values, file sizes | No |
 
 ### Permissions
 
