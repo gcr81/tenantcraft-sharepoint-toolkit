@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Proves a SharePoint migration lost nothing: compares every list and library on the old
+    Checks that a SharePoint migration lost nothing: compares every list and library on the old
     site with its copy on SharePoint Online. The old site can be on-premises or online. Read-only.
 
 .DESCRIPTION
@@ -12,7 +12,9 @@
            Lists:     matched on Created (to the second) + Title
            Libraries: matched on folder path + file name
       4. Matched items whose values differ, column by column
-         (text, note, number, choice, yes/no, date, lookup, person, link).
+         (text, note, number, choice, yes/no, date, lookup, person, link). Case counts.
+    Steps 2 and 4 cover those column types only: managed metadata, calculated and other
+    read-only columns are not compared.
       5. Libraries: files whose size differs.
 
     The old site is read one of two ways:
@@ -34,7 +36,8 @@
 
 .PARAMETER ClientId
     Application (client) ID of YOUR Entra ID app registration for PnP PowerShell
-    (delegated permissions, interactive sign-in). See the main README.
+    (delegated permissions, interactive sign-in). Create one with
+    Register-PnPEntraIDAppForInteractiveLogin. For two tenants it must be a multi-tenant app.
 
 .PARAMETER SourceCredential
     On-premises only. Windows account that can read the old site. If left out, you are prompted.
@@ -45,14 +48,16 @@
 
 .PARAMETER SourceOnline
     The old site is on SharePoint Online too. It is read with PnP PowerShell, using the same
-    app registration. If it is on another tenant, you sign in to each site separately.
+    app registration. If it is on another tenant, you sign in to each site separately, and the
+    app registration must be multi-tenant and allowed on both tenants.
 
 .PARAMETER ListTitle
-    Only compare these lists/libraries (titles on the old site). Default: all of them.
+    Only compare these lists/libraries (old or new title). Default: all of them.
 
 .PARAMETER ListMap
     Lists that were renamed in the move, as old title = new title, e.g.
     @{ 'Project Tracker' = 'Projects' }. Lists not in the map are paired by the same title.
+    Works with either kind of old site.
 
 .PARAMETER OutputFolder
     Where to write the report. Default: .\ListCompare-<yyyyMMdd-HHmm>
@@ -75,7 +80,8 @@
 .NOTES
     Author  : TenantCraft (https://tenantcraft.ca)
     License : MIT
-    Requires: PowerShell 7.2+, PnP.PowerShell 2.x or later
+    Requires: PnP.PowerShell 2.x on PowerShell 7.2+, or PnP.PowerShell 3.x on PowerShell 7.4+
+    Tested  : PnP.PowerShell 3.4.1, PowerShell 7.7.1
     Rights  : Read on both sites.
     Provided as-is, without warranty.
 #>
@@ -159,7 +165,9 @@ function Connect-Site($url) {
     }
     $a = @{ Url = $url; ClientId = $ClientId; ReturnConnection = $true }
     if ($DeviceLogin) { $a.DeviceLogin = $true } else { $a.Interactive = $true }
-    Connect-PnPOnline @a
+    $c = Connect-PnPOnline @a -ErrorAction Stop
+    if (-not $c) { throw "no connection returned for $url" }   # never fall back to another connection
+    $c
 }
 try {
     $tgtConn = Connect-Site $TargetSiteUrl
@@ -313,12 +321,15 @@ $oldLists = if ($SourceOnline) { Get-SpoLists $srcConn } else { Get-OldLists }
 $newLists = Get-SpoLists $tgtConn
 
 # Pair the lists: same title, unless -ListMap gives the new title.
+# Lists only on the new site are listed too, unless their title is an old title that -ListMap
+# sent elsewhere. -ListTitle keeps a pair when either its old or its new title matches.
 $map = @{}; if ($ListMap) { foreach ($k in $ListMap.Keys) { $map["$k"] = "$($ListMap[$k])" } }
-foreach ($k in $map.Keys) { if ($k -notin $oldLists.Title) { Write-Host "-ListMap: '$k' was not found on the old site." -ForegroundColor Yellow } }
+foreach ($k in $map.Keys) { if ($k -notin $oldLists.Title) { Out-Both "-ListMap: '$k' was not found on the old site." "Yellow" } }
 $pairs = @(foreach ($t in ($oldLists.Title | Sort-Object -Unique)) { [pscustomobject]@{ Old = $t; New = $(if ($map.ContainsKey($t)) { $map[$t] } else { $t }) } })
 $pairedNew = @($pairs.New)
-$pairs += @(foreach ($t in ($newLists.Title | Sort-Object -Unique)) { if ($t -notin $pairedNew) { [pscustomobject]@{ Old = $null; New = $t } } })
-if ($ListTitle) { $pairs = @($pairs | Where-Object { $(if ($_.Old) { $_.Old } else { $_.New }) -in $ListTitle }) }
+$pairs += @(foreach ($t in ($newLists.Title | Sort-Object -Unique)) { if ($t -notin $pairedNew -and $t -notin $oldLists.Title) { [pscustomobject]@{ Old = $null; New = $t } } })
+if ($ListTitle) { $pairs = @($pairs | Where-Object { $_.Old -in $ListTitle -or $_.New -in $ListTitle }) }
+if (-not $pairs.Count) { Out-Both "No lists to compare. Check -ListTitle and -ListMap." "Yellow" }
 
 $overview = @()
 foreach ($p in $pairs) {
@@ -328,7 +339,7 @@ foreach ($p in $pairs) {
     Out-Both "`n----- $label -----" "Yellow"
 
     if (-not $o) { Out-Both ("  only on the NEW site ({0} items) - not compared" -f $n.ItemCount) "DarkGray"; $overview += [pscustomobject]@{ List = $label; Result = "new site only" }; continue }
-    if (-not $n) { Out-Both ("  MISSING ON THE NEW SITE ({0} items on old)" -f $o.ItemCount) "Red";        $overview += [pscustomobject]@{ List = $label; Result = "MISSING ON NEW" }; continue }
+    if (-not $n) { Out-Both ("  MISSING ON THE NEW SITE ({0} items on old){1}" -f $o.ItemCount, $(if ($map.ContainsKey($p.Old)) { " - -ListMap points to '$($p.New)'" })) "Red";        $overview += [pscustomobject]@{ List = $label; Result = "MISSING ON NEW" }; continue }
 
     try {
         $isLib = $o.IsLib
@@ -346,48 +357,51 @@ foreach ($p in $pairs) {
         $oldItems = @(if ($SourceOnline) { Get-SpoItems $o $srcConn $cmpFields $oldSchema.Root } else { Get-OldItems $o $cmpFields $oldSchema.Root })
         $newItems = @(Get-SpoItems $n $tgtConn $cmpFields $newSchema.Root)
 
-        $newMap = @{}; $dupNew = 0
-        foreach ($i in $newItems) { if ($newMap.ContainsKey($i.Key)) { $dupNew++ } else { $newMap[$i.Key] = $i } }
-        $oldMap = @{}; $dupOld = 0
-        foreach ($r in $oldItems) { if ($oldMap.ContainsKey($r.Key)) { $dupOld++ } else { $oldMap[$r.Key] = $r } }
-
-        $missing = @($oldMap.Keys | Where-Object { -not $newMap.ContainsKey($_) })
-        $extra   = @($newMap.Keys | Where-Object { -not $oldMap.ContainsKey($_) })
+        # Group by match key. Items that share a key are paired in the order they were read
+        # (by ID); any left over on one side count as missing or extra, so none are hidden.
+        $oldMap = @{}; foreach ($r in $oldItems) { if (-not $oldMap.ContainsKey($r.Key)) { $oldMap[$r.Key] = [System.Collections.Generic.List[object]]::new() }; $oldMap[$r.Key].Add($r) }
+        $newMap = @{}; foreach ($i in $newItems) { if (-not $newMap.ContainsKey($i.Key)) { $newMap[$i.Key] = [System.Collections.Generic.List[object]]::new() }; $newMap[$i.Key].Add($i) }
+        $dupOld = @($oldMap.Values | Where-Object { $_.Count -gt 1 }).Count
+        $dupNew = @($newMap.Values | Where-Object { $_.Count -gt 1 }).Count
+        $missing = @(foreach ($k in $oldMap.Keys) { $nc = if ($newMap.ContainsKey($k)) { $newMap[$k].Count } else { 0 }; $oldMap[$k] | Select-Object -Skip $nc })
+        $extra   = @(foreach ($k in $newMap.Keys) { $oc = if ($oldMap.ContainsKey($k)) { $oldMap[$k].Count } else { 0 }; $newMap[$k] | Select-Object -Skip $oc })
 
         # ---- values ----
         $diffs = [System.Collections.Generic.List[object]]::new()
         $diffItems = @{}; $lookupGone = 0
         foreach ($k in $oldMap.Keys) {
             if (-not $newMap.ContainsKey($k)) { continue }
-            $r = $oldMap[$k]; $i = $newMap[$k]
-            foreach ($f in $cmpFields) {
-                $ov = $r.Values[$f.Name]; $nv = $i.Values[$f.Name]
-                if ($ov -eq $nv) { continue }
-                if ($f.Type -in "Lookup","LookupMulti" -and $ov -eq "" -and $nv -ne "") { $lookupGone++; continue }   # linked item removed on old
-                $diffItems[$k] = $true
-                $diffs.Add([pscustomobject]@{ Key = $k; OldId = $r.Id; NewId = $i.Id; Column = $f.DisplayName; Old = $ov; New = $nv })
-            }
-            if ($isLib -and $r.Size -ne $i.Size) {
-                $diffItems[$k] = $true
-                $diffs.Add([pscustomobject]@{ Key = $k; OldId = $r.Id; NewId = $i.Id; Column = "(file size)"; Old = $r.Size; New = $i.Size })
+            for ($x = 0; $x -lt [math]::Min($oldMap[$k].Count, $newMap[$k].Count); $x++) {
+                $r = $oldMap[$k][$x]; $i = $newMap[$k][$x]
+                foreach ($f in $cmpFields) {
+                    $ov = $r.Values[$f.Name]; $nv = $i.Values[$f.Name]
+                    if ($ov -ceq $nv) { continue }   # case counts: "abc" and "ABC" differ
+                    if ($f.Type -in "Lookup","LookupMulti" -and $ov -eq "" -and $nv -ne "") { $lookupGone++; continue }   # linked item removed on old
+                    $diffItems["$k#$x"] = $true
+                    $diffs.Add([pscustomobject]@{ Key = $k; OldId = $r.Id; NewId = $i.Id; Column = $f.DisplayName; Old = $ov; New = $nv })
+                }
+                if ($isLib -and $r.Size -ne $i.Size) {
+                    $diffItems["$k#$x"] = $true
+                    $diffs.Add([pscustomobject]@{ Key = $k; OldId = $r.Id; NewId = $i.Id; Column = "(file size)"; Old = $r.Size; New = $i.Size })
+                }
             }
         }
 
         # ---- report ----
-        $matchedCount = $oldMap.Count - $missing.Count
+        $matchedCount = $oldItems.Count - $missing.Count
         Out-Both ("  type: {0}   items old={1}  new={2}   matched={3}" -f $(if ($isLib) { "library" } else { "list" }), $oldItems.Count, $newItems.Count, $matchedCount)
         Out-Both ("  on old, missing on new: {0}" -f $missing.Count) $(if ($missing.Count) { "Red" } else { "Green" })
-        foreach ($k in ($missing | Sort-Object | Select-Object -First 10)) { Out-Both "     $k" "Red" }
+        foreach ($k in ($missing.Key | Sort-Object | Select-Object -First 10)) { Out-Both "     $k" "Red" }
         Out-Both ("  only on new: {0}" -f $extra.Count) $(if ($extra.Count) { "Yellow" } else { "Green" })
-        foreach ($k in ($extra | Sort-Object | Select-Object -First 10)) { Out-Both "     $k" "Yellow" }
+        foreach ($k in ($extra.Key | Sort-Object | Select-Object -First 10)) { Out-Both "     $k" "Yellow" }
         Out-Both ("  matched items with different values: {0}" -f $diffItems.Count) $(if ($diffItems.Count) { "Yellow" } else { "Green" })
         foreach ($g in ($diffs | Group-Object Column | Sort-Object Count -Descending)) { Out-Both ("     {0,-30} {1} difference(s)" -f $g.Name, $g.Count) }
         if ($lookupGone) { Out-Both ("  lookups blank on old but filled on new (linked item removed on old - not a problem): {0}" -f $lookupGone) "DarkGray" }
-        if ($dupOld -or $dupNew) { Out-Both ("  items sharing the same match key - old: {0}  new: {1} (these may show as missing/extra)" -f $dupOld, $dupNew) "DarkGray" }
+        if ($dupOld -or $dupNew) { Out-Both ("  items sharing the same match key - old: {0}  new: {1} (paired in ID order; check these by hand)" -f $dupOld, $dupNew) "DarkGray" }
 
-        $base = Join-Path $OutputFolder (Get-SafeName $label)
-        if ($missing.Count) { $missing | ForEach-Object { [pscustomobject]@{ Key = $_; OldId = $oldMap[$_].Id } } | Export-Csv "$base-MissingOnNew.csv" -Encoding UTF8 }
-        if ($extra.Count)   { $extra   | ForEach-Object { [pscustomobject]@{ Key = $_; NewId = $newMap[$_].Id } } | Export-Csv "$base-OnlyOnNew.csv"    -Encoding UTF8 }
+        $base = Join-Path $OutputFolder (Get-SafeName $p.Old)   # files are named after the old list
+        if ($missing.Count) { $missing | ForEach-Object { [pscustomobject]@{ Key = $_.Key; OldId = $_.Id } } | Export-Csv "$base-MissingOnNew.csv" -Encoding UTF8 }
+        if ($extra.Count)   { $extra   | ForEach-Object { [pscustomobject]@{ Key = $_.Key; NewId = $_.Id } } | Export-Csv "$base-OnlyOnNew.csv"    -Encoding UTF8 }
         if ($diffs.Count)   { $diffs | Export-Csv "$base-ValueDifferences.csv" -Encoding UTF8 }
 
         $result = if ($missing.Count -or $missingCols.Count) { "GAPS" } elseif ($diffItems.Count -or $extra.Count) { "differences" } else { "MATCH" }
