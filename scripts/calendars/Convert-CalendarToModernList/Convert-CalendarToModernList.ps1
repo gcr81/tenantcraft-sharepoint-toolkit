@@ -34,6 +34,8 @@
 .PARAMETER ClientId
     Application (client) ID of YOUR Entra ID app registration for PnP PowerShell
     (delegated permissions, interactive sign-in). See the README for a one-line setup.
+    Not used when the script reuses an existing connection to -SiteUrl; that connection
+    keeps its own app and account.
 
 .PARAMETER NewListTitle
     Title of the new list. Default: "<source title> - Modern".
@@ -70,9 +72,9 @@
         -SourceList "Team Calendar" -ClientId 00000000-0000-0000-0000-000000000000 -FromDate 2025-01-01
 
 .NOTES
-    Author  : TenantCraft (https://tenantcraft.ca)
+    Author  : Geri Crroj, TenantCraft
     License : MIT
-    Requires: PowerShell 7.2+, PnP.PowerShell 2.x or later
+    Requires: PnP.PowerShell 2.x or later (tested on 3.4.1). PnP 3.x needs PowerShell 7.4+.
     Rights  : Site Owner on the site (Full Control). Keeping Created By / Modified By needs
               Site Collection Admin.
     Test on a copy of the site first. Provided as-is, without warranty.
@@ -92,6 +94,12 @@ param(
 )
 
 #Requires -Modules PnP.PowerShell
+
+# Check -TimeZoneId now, before anything is created on the site.
+if ($TimeZoneId) {
+    try { $null = [TimeZoneInfo]::FindSystemTimeZoneById($TimeZoneId) }
+    catch { Write-Host "Unknown -TimeZoneId '$TimeZoneId'. Example: 'Pacific Standard Time'." -ForegroundColor Red; return }
+}
 
 # How this script is laid out
 #   Settings  - which column types to skip
@@ -170,15 +178,24 @@ function Remove-DateRangesOverlap([string]$q) {
 # (RegionalSettings/TimeZone/utcToLocalTime), so it is right even when the computer running
 # the script is in another time zone. Results are cached per day.
 $script:siteMidnight = @{}
+function Get-SiteOffset([datetime]$utc) {
+    # Site clock minus UTC at the given moment.
+    $iso = $utc.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $r = Invoke-PnPSPRestMethod -Url "/_api/web/RegionalSettings/TimeZone/utcToLocalTime(@d)?@d='$iso'"
+    if (-not $r -or -not $r.value) { throw "SharePoint did not return the site time. Use -TimeZoneId instead." }
+    # The value is the site's local clock. Drop any Z or offset so .NET does not convert it.
+    $text  = ([string]$r.value) -replace '(Z|[+-]\d{2}:\d{2})$', ''
+    $local = [datetime]::Parse($text, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None)
+    return [datetime]::SpecifyKind($local, 'Unspecified') - [datetime]::SpecifyKind($utc, 'Unspecified')
+}
 function Get-SiteMidnightUtc([datetime]$day) {
     $key = $day.ToString('yyyy-MM-dd')
     if (-not $script:siteMidnight.ContainsKey($key)) {
-        $noonUtc = [datetime]::SpecifyKind($day.Date.AddHours(12), [DateTimeKind]::Utc)
-        $iso = $noonUtc.ToString('yyyy-MM-ddTHH:mm:ssZ')
-        $r = Invoke-PnPSPRestMethod -Url "/_api/web/RegionalSettings/TimeZone/utcToLocalTime(@d)?@d='$iso'"
-        $local = [datetime]::Parse($r.value, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None)
-        $offset = [datetime]::SpecifyKind($local, [DateTimeKind]::Unspecified) - [datetime]::SpecifyKind($noonUtc, [DateTimeKind]::Unspecified)
-        $script:siteMidnight[$key] = [datetime]::SpecifyKind($day.Date, [DateTimeKind]::Utc) - $offset
+        $midnight = [datetime]::SpecifyKind($day.Date, [DateTimeKind]::Utc)
+        # First guess from the offset at noon, then check the offset at that guess.
+        # The second step matters on the days the clocks change.
+        $guess = $midnight - (Get-SiteOffset $midnight.AddHours(12))
+        $script:siteMidnight[$key] = $midnight - (Get-SiteOffset $guess)
     }
     return $script:siteMidnight[$key]
 }
@@ -215,7 +232,8 @@ function ConvertTo-WritableValue($val, [string]$type, [string]$name, [bool]$allD
             # to midnight in the site's time zone instead.
             if ($allDay -and $name -in 'EventDate', 'EndDate') {
                 if ($tz) { return [TimeZoneInfo]::ConvertTimeToUtc([datetime]::SpecifyKind($val, [DateTimeKind]::Unspecified), $tz) }
-                return Get-SiteMidnightUtc $val
+                # Keep the time of day (all-day end times are 23:59), shifted to the site's day.
+                return (Get-SiteMidnightUtc $val) + $val.TimeOfDay
             }
             return $val
         }
@@ -230,7 +248,7 @@ function ConvertTo-WritableValue($val, [string]$type, [string]$name, [bool]$allD
 $current = try { Get-PnPConnection -ErrorAction Stop } catch { $null }
 $ownConnection = $true
 if ($current -and $current.Url.TrimEnd('/') -eq $SiteUrl.TrimEnd('/')) {
-    Write-Host "Using the existing PnP connection to $SiteUrl" -ForegroundColor DarkGray
+    Write-Host "Using the existing PnP connection to $SiteUrl (its own app and account)" -ForegroundColor DarkGray
     $ownConnection = $false   # leave it open for whoever opened it
 } elseif ($DeviceLogin) {
     Connect-PnPOnline -Url $SiteUrl -ClientId $ClientId -DeviceLogin

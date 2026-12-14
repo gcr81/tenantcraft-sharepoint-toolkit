@@ -25,7 +25,7 @@ The script is safe to run again. It skips the list, columns, views and items it 
 
 ## Requirements
 
-- PowerShell 7.2 or later
+- PowerShell 7.4 or later for PnP.PowerShell 3.x (7.2 is enough for 2.x)
 - [PnP.PowerShell](https://pnp.github.io/powershell/) 2.x or later (tested on 3.4.1): `Install-Module PnP.PowerShell -Scope CurrentUser`
 - Your own Entra ID app registration for PnP PowerShell (see [one-time setup](../../../docs/setup.md))
 - Site Owner on the site. Keeping Created By and Modified By needs Site Collection Admin.
